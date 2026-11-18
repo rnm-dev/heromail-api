@@ -396,3 +396,12 @@ func (s *Store) Events(ctx context.Context, emailID string) ([]Event, error) {
 	}
 	return events, rows.Err()
 }
+
+// InternalOnly reports whether the mailbox sending as from may only write to
+// addresses on its own domain (mailboxes.internal_only_sending).
+func (s *Store) InternalOnly(ctx context.Context, from string) (bool, error) {
+	var only bool
+	err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM mailboxes m JOIN domains d ON d.id = m.domain_id
+		WHERE lower(m.local_part || '@' || d.domain) = lower($1) AND m.internal_only_sending)`, from).Scan(&only)
+	return only, err
+}

@@ -125,6 +125,16 @@ func (s *session) Rcpt(to string, _ *smtp.RcptOptions) error {
 	if err != nil || a.Address != to || strings.ContainsAny(to, "\r\n\x00") {
 		return &smtp.SMTPError{Code: 553, Message: "Invalid recipient"}
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	var only bool
+	if err := s.b.Pool.QueryRow(ctx, `SELECT internal_only_sending FROM mailboxes WHERE id = $1`, s.principal.MailboxID).Scan(&only); err != nil {
+		return temporary()
+	}
+	// Review accounts (MAL-35) may only write within their own domain.
+	if only && !strings.EqualFold(to[strings.LastIndex(to, "@")+1:], s.address[strings.LastIndex(s.address, "@")+1:]) {
+		return &smtp.SMTPError{Code: 550, EnhancedCode: smtp.EnhancedCode{5, 7, 1}, Message: "This mailbox can only send within its own domain"}
+	}
 	s.recipients = append(s.recipients, to)
 	return nil
 }

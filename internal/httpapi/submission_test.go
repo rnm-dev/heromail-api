@@ -113,6 +113,19 @@ func TestSubmissionAuthenticatedDeliveryAndRevocation(t *testing.T) {
 	if !bytes.Contains(received, []byte("DKIM-Signature:")) || !bytes.Contains(received, []byte("d="+domain)) || !bytes.Contains(received, []byte("AAECAwQ=")) || bytes.Contains(received, []byte("Bcc:")) {
 		t.Fatal("missing DKIM/MIME or exposed Bcc")
 	}
+	// An internal-only mailbox (review accounts) cannot write outside its domain.
+	h.pool.Exec(ctx, `UPDATE mailboxes SET internal_only_sending=true WHERE id=$1`, box.ID)
+	if err = c.Mail(box.Address, nil); err != nil {
+		t.Fatal(err)
+	}
+	if c.Rcpt("target@example.test", nil) == nil {
+		t.Fatal("internal-only mailbox wrote outside its domain")
+	}
+	if err = c.Rcpt("colleague@"+domain, nil); err != nil {
+		t.Fatal(err)
+	}
+	c.Reset()
+	h.pool.Exec(ctx, `UPDATE mailboxes SET internal_only_sending=false WHERE id=$1`, box.ID)
 	relayFails.Store(true)
 	if err = c.SendMail(box.Address, recipients, bytes.NewReader(raw)); err == nil {
 		t.Fatal("queue outage acknowledged")

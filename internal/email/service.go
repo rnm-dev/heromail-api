@@ -141,6 +141,27 @@ func (s *Service) checkFrom(ctx context.Context, workspaceID, from string) error
 	return nil
 }
 
+// checkRecipients keeps an internal-only mailbox (the store review accounts)
+// to addresses on its own domain.
+func (s *Service) checkRecipients(ctx context.Context, req SendRequest) error {
+	only, err := s.store.InternalOnly(ctx, req.From)
+	if err != nil {
+		return fmt.Errorf("check sender: %w", err)
+	}
+	if !only {
+		return nil
+	}
+	domain := strings.ToLower(req.From[strings.LastIndex(req.From, "@")+1:])
+	for _, list := range [][]string{req.To, req.Cc, req.Bcc} {
+		for _, to := range list {
+			if !strings.EqualFold(to[strings.LastIndex(to, "@")+1:], domain) {
+				return fmt.Errorf("%w: this mailbox can only send to @%s addresses", ErrValidation, domain)
+			}
+		}
+	}
+	return nil
+}
+
 // NewService wires a Service. blobs may be nil — a deployment with no bucket
 // configured yet still sends mail without attachments; only UploadAttachment
 // and messages that reference attachments need it.
@@ -170,6 +191,9 @@ func (s *Service) Send(ctx context.Context, workspaceID, idempotencyKey string, 
 		return nil, fmt.Errorf("%w: message body is required", ErrValidation)
 	}
 	if err := s.checkFrom(ctx, workspaceID, req.From); err != nil {
+		return nil, err
+	}
+	if err := s.checkRecipients(ctx, req); err != nil {
 		return nil, err
 	}
 
