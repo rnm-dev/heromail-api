@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/rnm/heromail/backend/internal/account"
@@ -57,6 +58,7 @@ type mcpCall struct {
 	p         oauthPrincipal
 	user      *account.User
 	generated http.Handler
+	s         *Server
 }
 
 func (s *Server) mcpHandler(accounts *account.Service, generated http.Handler) http.HandlerFunc {
@@ -92,7 +94,7 @@ func (s *Server) mcpHandler(accounts *account.Service, generated http.Handler) h
 			w.WriteHeader(http.StatusAccepted)
 			return
 		}
-		call := &mcpCall{ctx: r.Context(), p: p, user: user, generated: generated}
+		call := &mcpCall{ctx: r.Context(), p: p, user: user, generated: generated, s: s}
 		result, rpcErr := call.dispatch(req)
 		out := map[string]any{"jsonrpc": "2.0", "id": req.ID}
 		if rpcErr != nil {
@@ -362,7 +364,9 @@ func schema(required []string, props map[string]any) map[string]any {
 	return s
 }
 
-func prop(typ, description string) map[string]any { return map[string]any{"type": typ, "description": description} }
+func prop(typ, description string) map[string]any {
+	return map[string]any{"type": typ, "description": description}
+}
 
 func listProp(description string) map[string]any {
 	return map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": description}
@@ -393,7 +397,7 @@ var mcpTools = []map[string]any{
 	tool("send_email", "Send email", "Send from this mailbox. Recipients: a@b.c or Name <a@b.c>. reply_to_message_id threads a reply (fills recipient and Re: subject when omitted).", false, schema([]string{"text"}, map[string]any{
 		"to": listProp("Recipients"), "cc": listProp("Copy"), "bcc": listProp("Hidden copy"), "subject": prop("string", ""),
 		"text": prop("string", "Plain-text body"), "reply_to_message_id": prop("string", "Message id being answered"), "reply_all": prop("boolean", "With reply_to_message_id: copy the other recipients")})),
-	tool("find_contacts", "Find contacts", "Search the address book by name or address.", true, schema(nil, map[string]any{"query": prop("string", "Name or address part")})),
+	tool("find_contacts", "Find contacts", "Find people by name or address: address book, colleagues' workspace mailboxes, and people this mailbox wrote to or received from.", true, schema(nil, map[string]any{"query": prop("string", "Name or address part")})),
 	tool("list_events", "List calendar events", "Events of this mailbox's calendar between two dates (default: today and the next 7 days).", true, schema(nil, map[string]any{
 		"from": prop("string", "YYYY-MM-DD, default today"), "to": prop("string", "YYYY-MM-DD exclusive, default from+7 days")})),
 	tool("create_event", "Create calendar event", "Create an event; attendees get invitations by email. Times are local to the calendar time zone, YYYY-MM-DDTHH:MM (all_day: YYYY-MM-DD).", false, schema([]string{"title", "start"}, map[string]any{
@@ -626,22 +630,24 @@ func init() {
 			return map[string]any{"queued": true, "id": res["id"], "from": c.p.Address, "to": to, "subject": subject}, nil
 		},
 		"find_contacts": func(c *mcpCall, a map[string]any) (any, error) {
-			q := url.Values{}
-			if v := argString(a, "query"); v != "" {
-				q.Set("q", v)
+			q := argString(a, "query")
+			if utf8.RuneCountInString(q) > 200 {
+				return nil, toolError("query too long")
 			}
-			var res struct{ Contacts []map[string]any }
-			if err := c.api(http.MethodGet, "/contacts", q, nil, &res); err != nil {
+			rows, err := c.s.pool.Query(c.ctx, assistantRecipientsSQL, c.p.UserID, c.p.MailboxID, q, 50)
+			if err != nil {
 				return nil, err
 			}
+			defer rows.Close()
 			out := []map[string]any{}
-			for i, ct := range res.Contacts {
-				if i >= 50 {
-					break
+			for rows.Next() {
+				var name, email, source string
+				if err := rows.Scan(&name, &email, &source); err != nil {
+					return nil, err
 				}
-				out = append(out, map[string]any{"name": ct["name"], "email": ct["email"]})
+				out = append(out, map[string]any{"name": name, "email": email, "source": source})
 			}
-			return map[string]any{"contacts": out}, nil
+			return map[string]any{"contacts": out}, rows.Err()
 		},
 		"list_events": func(c *mcpCall, a map[string]any) (any, error) {
 			from := argString(a, "from")

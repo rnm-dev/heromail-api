@@ -192,6 +192,13 @@ func TestMCPConnector(t *testing.T) {
 	if text, isErr = callTool(access, "list_events", nil); isErr {
 		t.Fatalf("list_events: %s", text)
 	}
+	// Colleagues are found without being in the address book.
+	if text, isErr = callTool(access, "find_contacts", map[string]any{"query": "shared"}); isErr || !strings.Contains(text, `"source":"workspace"`) || !strings.Contains(text, "shared@") {
+		t.Fatalf("find_contacts colleague: %s", text)
+	}
+	if text, isErr = callTool(access, "find_contacts", map[string]any{"query": "Boss"}); isErr || !strings.Contains(text, "boss@example.test") {
+		t.Fatalf("find_contacts correspondent: %s", text)
+	}
 
 	// Refresh rotates: the old refresh token is spent.
 	refreshForm := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}, "client_id": {client.ClientID}}
