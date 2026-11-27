@@ -623,6 +623,32 @@ paths:
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
+  /workspaces/{slug}/members/{userId}/temporary-password:
+    parameters:
+      - { name: slug, in: path, required: true, schema: { type: string } }
+      - { name: userId, in: path, required: true, schema: { type: string, format: uuid } }
+    post:
+      operationId: reissueTemporaryPassword
+      tags: [workspaces]
+      summary: Owner-only reissue of a temporary password for a company-domain member
+      description: Replaces the password, requires a change at next sign-in and revokes sessions. Only non-owner members whose address is under a verified workspace domain qualify.
+      security: [{ session: [] }]
+      responses:
+        '200':
+          description: temporary_password is returned only in this response
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string }
+              description: Prevents storage of the one-time credential response
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ProvisionWorkspaceUserResponse' }
+        default:
+          description: Error (403 owner required, 404 not a member, 409 not a company password account)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
   /workspaces/{slug}/members/{userId}:
     parameters:
       - { name: slug, in: path, required: true, schema: { type: string } }

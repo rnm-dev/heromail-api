@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -116,5 +117,59 @@ func TestOwnerProvisionsWorkspaceUser(t *testing.T) {
 	duplicate := h.do(http.MethodPost, "/workspaces/"+slug+"/users", fmt.Sprintf(`{"name":"Again","email":%q}`, email), owner)
 	if duplicate.Code != http.StatusConflict {
 		t.Fatalf("duplicate: %d %s", duplicate.Code, duplicate.Body.String())
+	}
+}
+
+func TestOwnerReissuesTemporaryPassword(t *testing.T) {
+	h := newHarness(t)
+	owner, ownerID, _ := h.registerUser("reissue-owner")
+	outside, outsideID, outsideEmail := h.registerUser("reissue-personal")
+	workspaceID := h.workspaceFor(owner, "reissue-user")
+	slug := h.slugFor(workspaceID)
+	domain := h.verifiedDomainFor(t, workspaceID)
+	email := "reissue.employee@" + domain
+	rec := h.do(http.MethodPost, "/workspaces/"+slug+"/users", fmt.Sprintf(`{"name":"Reissue Employee","email":%q}`, email), owner)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("provision: %d %s", rec.Code, rec.Body.String())
+	}
+	var first struct {
+		TemporaryPassword string `json:"temporary_password"`
+		User              Member `json:"user"`
+	}
+	json.Unmarshal(rec.Body.Bytes(), &first)
+	t.Cleanup(func() { h.pool.Exec(context.Background(), `DELETE FROM users WHERE id=$1`, first.User.Id) })
+	if got := h.do(http.MethodPost, "/workspaces/"+slug+"/members", fmt.Sprintf(`{"email":%q,"role":"member"}`, outsideEmail), owner); got.Code != http.StatusCreated {
+		t.Fatalf("add personal account: %d", got.Code)
+	}
+
+	path := func(id string) string { return "/workspaces/" + slug + "/members/" + id + "/temporary-password" }
+	check := func(token, id string, want int) {
+		t.Helper()
+		if got := h.do(http.MethodPost, path(id), "", token); got.Code != want {
+			t.Fatalf("reissue %s: got %d want %d: %s", id, got.Code, want, got.Body.String())
+		}
+	}
+	check(outside, first.User.Id.String(), http.StatusForbidden)
+	check(owner, ownerID, http.StatusConflict)
+	check(owner, outsideID, http.StatusConflict) // personal address the owner does not control
+	check(owner, "00000000-0000-0000-0000-000000000000", http.StatusNotFound)
+
+	reissued := h.do(http.MethodPost, path(first.User.Id.String()), "", owner)
+	if reissued.Code != http.StatusOK || reissued.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("reissue: %d %s", reissued.Code, reissued.Body.String())
+	}
+	var second struct {
+		TemporaryPassword string `json:"temporary_password"`
+	}
+	json.Unmarshal(reissued.Body.Bytes(), &second)
+	if second.TemporaryPassword == "" || second.TemporaryPassword == first.TemporaryPassword {
+		t.Fatal("expected a fresh temporary password")
+	}
+	if got := h.do(http.MethodPost, "/auth/login", fmt.Sprintf(`{"email":%q,"password":%q}`, email, first.TemporaryPassword), ""); got.Code == http.StatusOK {
+		t.Fatal("old password still works")
+	}
+	login := h.do(http.MethodPost, "/auth/login", fmt.Sprintf(`{"email":%q,"password":%q}`, email, second.TemporaryPassword), "")
+	if login.Code != http.StatusOK || !strings.Contains(login.Body.String(), `"must_change_password":true`) {
+		t.Fatalf("new temporary login: %d %s", login.Code, login.Body.String())
 	}
 }

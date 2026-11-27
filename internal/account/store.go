@@ -20,6 +20,7 @@ var (
 	ErrSubjectLinked = errors.New("identity already linked to another user")
 	ErrAddressTaken  = errors.New("mailbox address already exists")
 	ErrDomainInvalid = errors.New("domain is missing or unverified")
+	ErrNotCompanyAccount = errors.New("account is not a company-managed password account")
 )
 
 const uniqueViolation = "23505"
@@ -128,6 +129,57 @@ func (s *Store) ProvisionWorkspaceUser(ctx context.Context, workspaceID, email, 
 	if err = tx.Commit(ctx); err != nil {
 		return nil, err
 	}
+	return user, nil
+}
+
+// ReissueTemporaryPassword replaces a member's password with an
+// owner-issued one and restricts the account until the employee picks their
+// own. Only non-owner members whose address is under one of the workspace's
+// verified domains qualify: the owner controls that address, but not a
+// personal account that merely joined the workspace.
+func (s *Store) ReissueTemporaryPassword(ctx context.Context, workspaceID, userID string, passwordHash []byte) (*User, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+	user, err := scanUser(tx.QueryRow(ctx, `SELECT`+userColumns+` FROM users WHERE id=$1 FOR UPDATE`, userID))
+	if err != nil {
+		return nil, err
+	}
+	var role string
+	var companyAddress bool
+	err = tx.QueryRow(ctx, `
+		SELECT m.role, EXISTS (SELECT 1 FROM domains d WHERE d.workspace_id=m.workspace_id AND d.verified_at IS NOT NULL AND d.domain=split_part($2,'@',2))
+		FROM workspace_members m WHERE m.workspace_id=$1 AND m.user_id=$3`, workspaceID, user.Email, userID).Scan(&role, &companyAddress)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrNotFound
+	} else if err != nil {
+		return nil, err
+	}
+	if role == "owner" || !companyAddress {
+		return nil, ErrNotCompanyAccount
+	}
+	tag, err := tx.Exec(ctx, `UPDATE identities SET password_hash=$2 WHERE user_id=$1 AND provider='password'`, userID, string(passwordHash))
+	if err != nil {
+		return nil, err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil, ErrNotCompanyAccount
+	}
+	if _, err = tx.Exec(ctx, `UPDATE users SET must_change_password=true WHERE id=$1`, userID); err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, userID); err != nil {
+		return nil, err
+	}
+	if _, err = tx.Exec(ctx, `DELETE FROM user_tokens WHERE user_id=$1 AND purpose=$2 AND consumed_at IS NULL`, userID, PurposePasswordReset); err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	user.MustChangePassword = true
 	return user, nil
 }
 

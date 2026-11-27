@@ -147,6 +147,36 @@ func (s *Server) ProvisionWorkspaceUser(ctx context.Context, r ProvisionWorkspac
 	}, nil
 }
 
+func (s *Server) ReissueTemporaryPassword(ctx context.Context, r ReissueTemporaryPasswordRequestObject) (ReissueTemporaryPasswordResponseObject, error) {
+	id, status, body, err := s.memberScope(ctx, r.Slug)
+	if err != nil {
+		return nil, err
+	}
+	if status != 0 {
+		return ReissueTemporaryPassworddefaultJSONResponse{StatusCode: status, Body: body}, nil
+	}
+	user, password, err := s.accounts.ReissueTemporaryPassword(ctx, id, r.UserId.String())
+	switch {
+	case errors.Is(err, account.ErrNotFound):
+		return ReissueTemporaryPassworddefaultJSONResponse{StatusCode: 404, Body: errorBody("not_found", "member not found")}, nil
+	case errors.Is(err, account.ErrNotCompanyAccount):
+		return ReissueTemporaryPassworddefaultJSONResponse{StatusCode: 409, Body: errorBody("not_company_account", "Временный пароль можно выдать только сотруднику с адресом на подтверждённом домене команды.")}, nil
+	case err != nil:
+		return nil, err
+	}
+	var role string
+	if err := s.pool.QueryRow(ctx, `SELECT role FROM workspace_members WHERE workspace_id=$1 AND user_id=$2`, id, user.ID).Scan(&role); err != nil {
+		return nil, err
+	}
+	return ReissueTemporaryPassword200JSONResponse{
+		Body: ProvisionWorkspaceUserResponse{
+			User:              Member{Id: uuid.MustParse(user.ID), Email: user.Email, Name: user.Name, Role: Role(role)},
+			TemporaryPassword: &password,
+		},
+		Headers: ReissueTemporaryPassword200ResponseHeaders{CacheControl: "no-store"},
+	}, nil
+}
+
 func (s *Server) UpdateMember(ctx context.Context, r UpdateMemberRequestObject) (UpdateMemberResponseObject, error) {
 	id, status, body, err := s.memberScope(ctx, r.Slug)
 	if err != nil {

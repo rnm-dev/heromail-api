@@ -163,6 +163,24 @@ func (s *Service) ProvisionWorkspaceUser(ctx context.Context, req ProvisionWorks
 	return user, password, nil
 }
 
+// ReissueTemporaryPassword gives an existing company member a fresh
+// administrator-issued password, returned in plaintext exactly once.
+func (s *Service) ReissueTemporaryPassword(ctx context.Context, workspaceID, userID string) (*User, string, error) {
+	password, err := newTemporaryPassword()
+	if err != nil {
+		return nil, "", err
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		return nil, "", err
+	}
+	user, err := s.store.ReissueTemporaryPassword(ctx, workspaceID, userID, hash)
+	if err != nil {
+		return nil, "", err
+	}
+	return user, password, nil
+}
+
 // Credentials is what a successful sign-in hands back, matching the shape the
 // frontend was built against.
 type Credentials struct {
