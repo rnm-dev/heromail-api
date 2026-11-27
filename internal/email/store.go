@@ -222,14 +222,16 @@ func (s *Store) ByIdempotencyKey(ctx context.Context, workspaceID, key string) (
 // SearchForUser searches outbound mail in every workspace the user belongs to.
 // strpos treats %, _ and backslashes as ordinary characters, unlike ILIKE.
 func (s *Store) SearchForUser(ctx context.Context, userID, query string, limit int) ([]Email, error) {
-	return s.visibleForUser(ctx, userID, query, limit, 0, false)
+	return s.visibleForUser(ctx, userID, query, limit, 0, false, "")
 }
 
-func (s *Store) SentForUser(ctx context.Context, userID string, limit, offset int) ([]Email, error) {
-	return s.visibleForUser(ctx, userID, "", limit, offset, true)
+// SentForUser lists sent mail; a non-empty mailboxID narrows it to messages
+// sent from that mailbox's address, matching the inbox's selected mailbox.
+func (s *Store) SentForUser(ctx context.Context, userID string, limit, offset int, mailboxID string) ([]Email, error) {
+	return s.visibleForUser(ctx, userID, "", limit, offset, true, mailboxID)
 }
 
-func (s *Store) visibleForUser(ctx context.Context, userID, query string, limit, offset int, sentOnly bool) ([]Email, error) {
+func (s *Store) visibleForUser(ctx context.Context, userID, query string, limit, offset int, sentOnly bool, mailboxID string) ([]Email, error) {
 	rows, err := s.pool.Query(ctx, `
 		SELECT`+selectColumns+`
 		FROM emails e
@@ -245,8 +247,9 @@ func (s *Store) visibleForUser(ctx context.Context, userID, query string, limit,
         AND strpos(lower(concat_ws(' ', e.from_addr, array_to_string(e.to_addrs, ' '),
 			e.subject, e.text_body, e.html_body)), lower($2)) > 0
 		AND (NOT $5 OR e.status = 'sent')
+		AND ($6 = '' OR lower(e.from_addr) = (SELECT lower(mb.local_part || '@' || d.domain) FROM mailboxes mb JOIN domains d ON d.id=mb.domain_id WHERE mb.id::text=$6))
 		ORDER BY e.created_at DESC, e.id DESC
-		LIMIT $3 OFFSET $4`, userID, query, limit, offset, sentOnly)
+		LIMIT $3 OFFSET $4`, userID, query, limit, offset, sentOnly, mailboxID)
 	if err != nil {
 		return nil, fmt.Errorf("search emails: %w", err)
 	}

@@ -560,7 +560,11 @@ func (s *Server) ListSentMessages(ctx context.Context, request ListSentMessagesR
 	if limit < 1 || limit > 100 || offset < 0 {
 		return ListSentMessages400JSONResponse{BadRequestJSONResponse(errorBody("validation_failed", "invalid pagination"))}, nil
 	}
-	matches, err := s.emails.SentForUser(ctx, user.ID, limit, offset)
+	mailboxID := ""
+	if request.Params.Mailbox != nil {
+		mailboxID = request.Params.Mailbox.String()
+	}
+	matches, err := s.emails.SentForUser(ctx, user.ID, limit, offset, mailboxID)
 	if err != nil {
 		return nil, err
 	}

@@ -101,6 +101,20 @@ func TestPrivateMailboxAccess(t *testing.T) {
 			t.Fatalf("sent privacy: %s", r.Body)
 		}
 	}
+	// The mailbox filter keeps mail sent from other addresses out of a box's Sent view.
+	for _, tc := range []struct {
+		box   string
+		count int
+	}{{box.Id.String(), 1}, {"00000000-0000-0000-0000-000000000000", 0}} {
+		r = h.do("GET", "/messages/sent?mailbox="+tc.box, "", employee)
+		var result struct {
+			Messages []Email `json:"messages"`
+		}
+		json.Unmarshal(r.Body.Bytes(), &result)
+		if r.Code != 200 || len(result.Messages) != tc.count {
+			t.Fatalf("sent mailbox filter %s: %d %s", tc.box, r.Code, r.Body)
+		}
+	}
 	for _, route := range []string{"/messages/sent?offset=-1", "/messages/sent?limit=101", "/messages/sent?limit=0"} {
 		if r = h.do("GET", route, "", employee); r.Code != 400 {
 			t.Fatalf("pagination accepted: %d", r.Code)
