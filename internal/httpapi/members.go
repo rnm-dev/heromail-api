@@ -37,7 +37,10 @@ func (s *Server) memberScope(ctx context.Context, slug string) (string, int, Err
 }
 
 func (s *Server) members(ctx context.Context, id string) (MemberList, error) {
-	rows, err := s.pool.Query(ctx, `SELECT u.id, u.email, u.name, m.role FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=$1 ORDER BY m.created_at, u.id`, id)
+	rows, err := s.pool.Query(ctx, `SELECT u.id, u.email, u.name, m.role, u.disabled_at IS NOT NULL,
+		m.role <> 'owner' AND EXISTS (SELECT 1 FROM identities i WHERE i.user_id=u.id AND i.provider='password')
+		  AND EXISTS (SELECT 1 FROM domains d WHERE d.workspace_id=m.workspace_id AND d.verified_at IS NOT NULL AND d.domain=split_part(u.email,'@',2))
+		FROM workspace_members m JOIN users u ON u.id=m.user_id WHERE m.workspace_id=$1 ORDER BY m.created_at, u.id`, id)
 	if err != nil {
 		return MemberList{}, err
 	}
@@ -45,7 +48,7 @@ func (s *Server) members(ctx context.Context, id string) (MemberList, error) {
 	out := MemberList{Members: []Member{}}
 	for rows.Next() {
 		var m Member
-		if err := rows.Scan(&m.Id, &m.Email, &m.Name, &m.Role); err != nil {
+		if err := rows.Scan(&m.Id, &m.Email, &m.Name, &m.Role, &m.Disabled, &m.CompanyAccount); err != nil {
 			return out, err
 		}
 		out.Members = append(out.Members, m)
@@ -140,7 +143,7 @@ func (s *Server) ProvisionWorkspaceUser(ctx context.Context, r ProvisionWorkspac
 	}
 	return ProvisionWorkspaceUser201JSONResponse{
 		Body: ProvisionWorkspaceUserResponse{
-			User:              Member{Id: uuid.MustParse(user.ID), Email: user.Email, Name: user.Name, Role: RoleMember},
+			User:              Member{Id: uuid.MustParse(user.ID), Email: user.Email, Name: user.Name, Role: RoleMember, CompanyAccount: true},
 			TemporaryPassword: &password,
 		},
 		Headers: ProvisionWorkspaceUser201ResponseHeaders{CacheControl: "no-store"},
@@ -170,7 +173,7 @@ func (s *Server) ReissueTemporaryPassword(ctx context.Context, r ReissueTemporar
 	}
 	return ReissueTemporaryPassword200JSONResponse{
 		Body: ProvisionWorkspaceUserResponse{
-			User:              Member{Id: uuid.MustParse(user.ID), Email: user.Email, Name: user.Name, Role: Role(role)},
+			User:              Member{Id: uuid.MustParse(user.ID), Email: user.Email, Name: user.Name, Role: Role(role), CompanyAccount: true},
 			TemporaryPassword: &password,
 		},
 		Headers: ReissueTemporaryPassword200ResponseHeaders{CacheControl: "no-store"},
@@ -185,15 +188,37 @@ func (s *Server) UpdateMember(ctx context.Context, r UpdateMemberRequestObject) 
 	if status != 0 {
 		return UpdateMemberdefaultJSONResponse{StatusCode: status, Body: body}, nil
 	}
-	if r.Body == nil || (string(r.Body.Role) != "admin" && string(r.Body.Role) != "member") {
-		return UpdateMemberdefaultJSONResponse{StatusCode: 400, Body: errorBody("validation_failed", "role must be admin or member")}, nil
+	fail := func(code int, errorCode, message string) (UpdateMemberResponseObject, error) {
+		return UpdateMemberdefaultJSONResponse{StatusCode: code, Body: errorBody(errorCode, message)}, nil
 	}
-	result, err := s.pool.Exec(ctx, `UPDATE workspace_members SET role=$3 WHERE workspace_id=$1 AND user_id=$2 AND role <> 'owner'`, id, r.UserId, string(r.Body.Role))
-	if err != nil {
+	if r.Body == nil || (r.Body.Role == nil && r.Body.Name == nil && r.Body.Disabled == nil) {
+		return fail(400, "validation_failed", "nothing to update")
+	}
+	b := r.Body
+	if b.Role != nil && *b.Role != "admin" && *b.Role != "member" {
+		return fail(400, "validation_failed", "role must be admin or member")
+	}
+	var name *string
+	if b.Name != nil {
+		n := strings.TrimSpace(*b.Name)
+		if n == "" || len([]rune(n)) > 200 {
+			return fail(400, "validation_failed", "name must be 1-200 characters")
+		}
+		name = &n
+	}
+	var role *string
+	if b.Role != nil {
+		r := string(*b.Role)
+		role = &r
+	}
+	err = s.accounts.UpdateWorkspaceMember(ctx, id, r.UserId.String(), account.MemberUpdate{Role: role, Name: name, Disabled: b.Disabled})
+	switch {
+	case errors.Is(err, account.ErrNotFound):
+		return fail(409, "member_conflict", "member not found or is the workspace owner")
+	case errors.Is(err, account.ErrNotCompanyAccount):
+		return fail(409, "not_company_account", "Имя и статус можно менять только у сотрудника с адресом на подтверждённом домене команды.")
+	case err != nil:
 		return nil, err
-	}
-	if result.RowsAffected() == 0 {
-		return UpdateMemberdefaultJSONResponse{StatusCode: 409, Body: errorBody("member_conflict", "member not found or is the workspace owner")}, nil
 	}
 	return UpdateMember204Response{}, nil
 }

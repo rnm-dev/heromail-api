@@ -54,7 +54,7 @@ var queries = map[Kind]string{
  JOIN workspaces w ON w.id=coalesce(m.personal_workspace_id,d.workspace_id)
  JOIN workspace_members wm ON wm.workspace_id=w.id AND wm.user_id=coalesce(m.owner_user_id,w.personal_owner_id)
  JOIN users u ON u.id=wm.user_id JOIN identities i ON i.user_id=u.id AND i.provider='password'
- WHERE lower(m.local_part||'@'||d.domain)=$1 AND d.verified_at IS NOT NULL AND NOT u.must_change_password`,
+ WHERE lower(m.local_part||'@'||d.domain)=$1 AND d.verified_at IS NOT NULL AND NOT u.must_change_password AND u.disabled_at IS NULL`,
 	// A mailbox password delegates sending only. Its issuer must still administer the
 	// workspace; assignment and membership changes revoke the stored credential.
 	Application: `SELECT c.issued_by,m.id,w.id,c.password_hash
@@ -67,7 +67,7 @@ var queries = map[Kind]string{
  JOIN domains d ON d.id=m.domain_id JOIN workspaces w ON w.id=coalesce(m.personal_workspace_id,d.workspace_id)
  JOIN workspace_members wm ON wm.workspace_id=w.id AND wm.user_id=k.user_id AND k.user_id=coalesce(m.owner_user_id,w.personal_owner_id)
  JOIN users u ON u.id=k.user_id
- WHERE lower(m.local_part||'@'||d.domain)=$1 AND d.verified_at IS NOT NULL AND NOT u.must_change_password`,
+ WHERE lower(m.local_part||'@'||d.domain)=$1 AND d.verified_at IS NOT NULL AND NOT u.must_change_password AND u.disabled_at IS NULL`,
 }
 
 // dummyHash is compared against for unknown addresses so response time does not

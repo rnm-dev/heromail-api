@@ -106,6 +106,14 @@ func insertSession(ctx context.Context, q dbtx, user *User, rc RequestContext) (
 	if client.Mobile() {
 		accessTTLArg = accessTTL.String()
 	}
+	// A deactivated account gets no new session on any sign-in path.
+	var disabled bool
+	if err = q.QueryRow(ctx, `SELECT disabled_at IS NOT NULL FROM users WHERE id=$1`, user.ID).Scan(&disabled); err != nil {
+		return nil, err
+	}
+	if disabled {
+		return nil, ErrCredentials
+	}
 	var sessionExpires time.Time
 	var accessExpires *time.Time
 	err = q.QueryRow(ctx, `

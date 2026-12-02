@@ -206,7 +206,7 @@ const ownedMailboxSQL = ` FROM mailboxes m JOIN domains d ON d.id=m.domain_id
  JOIN workspaces w ON w.id=coalesce(m.personal_workspace_id,d.workspace_id)
  JOIN workspace_members wm ON wm.workspace_id=w.id AND wm.user_id=coalesce(m.owner_user_id,w.personal_owner_id)
  JOIN users u ON u.id=wm.user_id
- WHERE d.verified_at IS NOT NULL AND NOT u.must_change_password AND u.deleted_at IS NULL`
+ WHERE d.verified_at IS NOT NULL AND NOT u.must_change_password AND u.deleted_at IS NULL AND u.disabled_at IS NULL`
 
 func (s *Server) ownsMailbox(ctx context.Context, userID, mailboxID string) bool {
 	var ok bool

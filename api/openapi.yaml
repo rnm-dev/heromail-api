@@ -2754,12 +2754,18 @@ components:
         end_at: { type: string, format: date-time }
     Member:
       type: object
-      required: [id, email, name, role]
+      required: [id, email, name, role, disabled, company_account]
       properties:
         id: { type: string, format: uuid }
         email: { type: string }
         name: { type: string }
         role: { $ref: '#/components/schemas/Role' }
+        disabled:
+          type: boolean
+          description: The account is deactivated and cannot sign in or use mail protocols.
+        company_account:
+          type: boolean
+          description: Non-owner password account under a verified workspace domain; only these can be renamed or deactivated by the owner.
     MemberList:
       type: object
       required: [members]
@@ -2787,9 +2793,13 @@ components:
         temporary_password: { type: string, writeOnly: true }
     UpdateMemberRequest:
       type: object
-      required: [role]
+      description: Any subset of fields. name and disabled apply only to company accounts.
       properties:
         role: { type: string, enum: [admin, member] }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        disabled:
+          type: boolean
+          description: true deactivates the account and revokes its sessions; false restores sign-in.
     Error:
       type: object
       required: [error]

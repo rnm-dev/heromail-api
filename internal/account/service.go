@@ -163,6 +163,11 @@ func (s *Service) ProvisionWorkspaceUser(ctx context.Context, req ProvisionWorks
 	return user, password, nil
 }
 
+// UpdateWorkspaceMember applies an owner's edit to a workspace member.
+func (s *Service) UpdateWorkspaceMember(ctx context.Context, workspaceID, userID string, u MemberUpdate) error {
+	return s.store.UpdateWorkspaceMember(ctx, workspaceID, userID, u)
+}
+
 // ReissueTemporaryPassword gives an existing company member a fresh
 // administrator-issued password, returned in plaintext exactly once.
 func (s *Service) ReissueTemporaryPassword(ctx context.Context, workspaceID, userID string) (*User, string, error) {

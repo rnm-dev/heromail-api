@@ -15,11 +15,11 @@ import (
 )
 
 var (
-	ErrNotFound      = errors.New("not found")
-	ErrEmailTaken    = errors.New("email already registered")
-	ErrSubjectLinked = errors.New("identity already linked to another user")
-	ErrAddressTaken  = errors.New("mailbox address already exists")
-	ErrDomainInvalid = errors.New("domain is missing or unverified")
+	ErrNotFound          = errors.New("not found")
+	ErrEmailTaken        = errors.New("email already registered")
+	ErrSubjectLinked     = errors.New("identity already linked to another user")
+	ErrAddressTaken      = errors.New("mailbox address already exists")
+	ErrDomainInvalid     = errors.New("domain is missing or unverified")
 	ErrNotCompanyAccount = errors.New("account is not a company-managed password account")
 )
 
@@ -183,6 +183,66 @@ func (s *Store) ReissueTemporaryPassword(ctx context.Context, workspaceID, userI
 	return user, nil
 }
 
+// MemberUpdate is an owner's edit of a workspace member; nil fields are kept.
+type MemberUpdate struct {
+	Role, Name *string
+	Disabled   *bool
+}
+
+// UpdateWorkspaceMember applies an owner's edit to a non-owner member. Name
+// and deactivation change the global account, so they are limited to company
+// accounts: password accounts under one of the workspace's verified domains.
+// Deactivation revokes every session and pending reset token.
+func (s *Store) UpdateWorkspaceMember(ctx context.Context, workspaceID, userID string, u MemberUpdate) error {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var role string
+	var company bool
+	err = tx.QueryRow(ctx, `
+		SELECT m.role,
+		  EXISTS (SELECT 1 FROM identities i WHERE i.user_id=m.user_id AND i.provider='password')
+		  AND EXISTS (SELECT 1 FROM domains d WHERE d.workspace_id=m.workspace_id AND d.verified_at IS NOT NULL AND d.domain=split_part(us.email,'@',2))
+		FROM workspace_members m JOIN users us ON us.id=m.user_id
+		WHERE m.workspace_id=$1 AND m.user_id=$2 FOR UPDATE OF us`, workspaceID, userID).Scan(&role, &company)
+	if errors.Is(err, pgx.ErrNoRows) || role == "owner" {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
+	if (u.Name != nil || u.Disabled != nil) && !company {
+		return ErrNotCompanyAccount
+	}
+	if u.Role != nil {
+		if _, err = tx.Exec(ctx, `UPDATE workspace_members SET role=$3 WHERE workspace_id=$1 AND user_id=$2`, workspaceID, userID, *u.Role); err != nil {
+			return err
+		}
+	}
+	if u.Name != nil {
+		if _, err = tx.Exec(ctx, `UPDATE users SET name=$2, updated_at=now() WHERE id=$1`, userID, *u.Name); err != nil {
+			return err
+		}
+	}
+	if u.Disabled != nil {
+		if *u.Disabled {
+			if _, err = tx.Exec(ctx, `UPDATE users SET disabled_at=coalesce(disabled_at, now()), updated_at=now() WHERE id=$1`, userID); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(ctx, `UPDATE sessions SET revoked_at=now() WHERE user_id=$1 AND revoked_at IS NULL`, userID); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(ctx, `DELETE FROM user_tokens WHERE user_id=$1 AND consumed_at IS NULL`, userID); err != nil {
+				return err
+			}
+		} else if _, err = tx.Exec(ctx, `UPDATE users SET disabled_at=NULL, updated_at=now() WHERE id=$1`, userID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 // PasswordIdentity returns the user and stored hash for an email address.
 func (s *Store) PasswordIdentity(ctx context.Context, email string) (*User, []byte, error) {
 	var u User
@@ -191,7 +251,7 @@ func (s *Store) PasswordIdentity(ctx context.Context, email string) (*User, []by
 		SELECT u.id, u.email, u.name, u.email_verified_at, u.created_at, u.updated_at, u.must_change_password,
 		       i.password_hash
 		FROM identities i JOIN users u ON u.id = i.user_id
-		WHERE i.provider = 'password' AND i.subject = lower($1)`, email,
+		WHERE i.provider = 'password' AND i.subject = lower($1) AND u.disabled_at IS NULL`, email,
 	).Scan(&u.ID, &u.Email, &u.Name, &u.EmailVerifiedAt, &u.CreatedAt, &u.UpdatedAt, &u.MustChangePassword, &hash)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil, ErrNotFound
@@ -493,7 +553,7 @@ func (s *Store) UserBySessionToken(ctx context.Context, hash []byte) (*sessionAu
 		SELECT u.id, u.email, u.name, u.email_verified_at, u.created_at, u.updated_at, u.must_change_password,
 		       s.id, s.last_seen_at, s.access_expires_at
 		FROM sessions s JOIN users u ON u.id = s.user_id
-		WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now()`, hash,
+		WHERE s.token_hash = $1 AND s.revoked_at IS NULL AND s.expires_at > now() AND u.disabled_at IS NULL`, hash,
 	).Scan(&u.ID, &u.Email, &u.Name, &u.EmailVerifiedAt, &u.CreatedAt, &u.UpdatedAt, &u.MustChangePassword,
 		&a.SessionID, &a.LastSeen, &accessExpires)
 	if errors.Is(err, pgx.ErrNoRows) {
